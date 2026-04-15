@@ -1,0 +1,1 @@
+Analyze trends, risks, and implications from research notes. Output bullet points.

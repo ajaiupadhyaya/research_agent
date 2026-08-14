@@ -1,1 +1,44 @@
-<!doctype html><html><head><meta charset="utf-8"><title>{{ title }}</title></head><body><main class="publication"><h1>{{ title }}</h1><article>{{ content | safe }}</article></main></body></html>
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>{{ title }}</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="masthead-inner">
+        <p class="topic-pill">{{ topic }}</p>
+        <h1 class="masthead-title">{{ title }}</h1>
+        {% if subtitle %}
+        <p class="masthead-sub">{{ subtitle }}</p>
+        {% endif %}
+      </div>
+    </header>
+
+    <main class="sheet">
+      {% if summary %}
+      <section class="abstract-box">
+        <h2 class="abstract-heading">Abstract</h2>
+        <p class="abstract-text">{{ summary }}</p>
+      </section>
+      {% endif %}
+
+      <article class="body-text">{{ body_html | safe }}</article>
+
+      {% for fig in figures %}
+      <figure class="figure-block">
+        <img class="figure-img" src="{{ fig.uri }}" alt="Figure {{ loop.index }}" />
+        <figcaption class="figure-cap">
+          <strong>Figure {{ loop.index }}.</strong> {{ fig.caption }}
+        </figcaption>
+      </figure>
+      {% endfor %}
+    </main>
+
+    <footer class="page-footer">
+      <span>{{ topic }}</span>
+      <span>{{ created_at }}</span>
+    </footer>
+  </body>
+</html>

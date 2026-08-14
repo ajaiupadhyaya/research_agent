@@ -2,17 +2,17 @@ from __future__ import annotations
 
 import os
 import sys
-import uuid
+import time
 from pathlib import Path
+from typing import Any
 
 from prefect import flow
 
-from agent.graph import build_graph
-from db.manifest import generate_manifest
+from agent.graph import run_agent
+from agent.state import AgentState
 from db.store import DataStore
-from scheduler.env import load_env
 from ingest.pipeline import ingest_topic
-from render.publish import package_publication
+from scheduler.env import load_env
 from scheduler.sync_outputs import sync_outputs
 
 
@@ -25,85 +25,79 @@ def _output_dir() -> Path:
     return Path(os.getenv("OUTPUT_DIR", "./outputs"))
 
 
-def _refresh_manifest(store: DataStore) -> dict:
-    return generate_manifest(
-        store.publications_for_manifest(),
-        _output_dir() / "manifest.json",
-    )
-
-
 def topic_run_impl(
     topic: str = "macro",
     limit: int = 20,
     *,
     store: DataStore | None = None,
-) -> dict:
-    """Core topic pipeline (ingest → graph → publish → manifest → sync). Used by tests and flows."""
+) -> AgentState:
+    """Ingest → LangGraph → PDF/DB/manifest. Used by Prefect flows and tests."""
     load_env()
     _warn_if_not_in_venv()
     store = store or DataStore()
     ingest_topic(store, topic, limit=limit)
-    pending = store.get_pending_items(topic, limit=limit)
-    run_id = store.insert_agent_run(topic)
-    sync_mode = os.getenv("OUTPUT_SYNC_MODE", "symlink")
-
-    try:
-        graph = build_graph()
-        result = graph.invoke(
-            {
-                "topic": topic,
-                "run_id": run_id,
-                "raw_items": pending,
-                "writer_runs": 0,
-            }
-        )
-        final_markdown = result.get("draft", f"# {topic.title()} Update\n\nNo draft generated.")
-        title = f"{topic.title()} Weekly Brief"
-        suffix = run_id.replace("-", "")[:8]
-        metadata = package_publication(
-            topic,
-            title,
-            final_markdown,
-            _output_dir(),
-            unique_suffix=suffix,
-        )
-        store.insert_publication({**metadata, "id": str(uuid.uuid4()), "run_id": run_id})
-        store.mark_processed([item["id"] for item in pending if "id" in item])
-        store.finish_agent_run(run_id, "complete")
-        _refresh_manifest(store)
+    state = run_agent(topic, store)
+    if not state.get("error"):
+        sync_mode = os.getenv("OUTPUT_SYNC_MODE", "symlink")
         sync_outputs(mode=sync_mode)
-        return metadata
-    except Exception as exc:
-        store.finish_agent_run(run_id, "failed", error=str(exc))
-        raise
+    return state
 
 
-@flow(name="ingest-only")
-def ingest_only(topic: str = "macro", limit: int = 20) -> int:
+@flow(name="ingest-topic")
+def ingest_topic_flow(topic: str, limit_per_source: int = 15) -> int:
     load_env()
     _warn_if_not_in_venv()
     store = DataStore()
-    return ingest_topic(store, topic, limit=limit)
+    return ingest_topic(store, topic, limit=limit_per_source * 5)
+
+
+@flow(name="research-agent-run")
+def research_agent_flow(topic: str, limit_per_source: int = 15) -> dict[str, Any]:
+    state = topic_run_impl(topic=topic, limit=max(20, limit_per_source * 5))
+    if state.get("error"):
+        raise RuntimeError(state["error"])
+    pdf = state.get("pdf_path") or "(unknown)"
+    print(f"PDF written to: {pdf}")
+    return state
+
+
+@flow(name="full-research-cycle")
+def full_research_cycle() -> dict[str, Any]:
+    load_env()
+    _warn_if_not_in_venv()
+    t0 = time.perf_counter()
+    topics = ["fintech", "macro", "ml", "statistics", "cs"]
+    for topic in topics:
+        research_agent_flow(topic, limit_per_source=15)
+    elapsed = time.perf_counter() - t0
+    manifest_path = _output_dir() / "manifest.json"
+    print(f"Full cycle finished in {elapsed:.1f}s; manifest: {manifest_path.resolve()}")
+    return {"manifest": str(manifest_path)}
 
 
 @flow(name="topic-run")
-def topic_run(topic: str = "macro", limit: int = 20) -> dict:
-    return topic_run_impl(topic=topic, limit=limit)
+def topic_run(topic: str = "macro", limit: int = 20) -> dict[str, Any]:
+    state = topic_run_impl(topic=topic, limit=limit)
+    if state.get("error"):
+        raise RuntimeError(state["error"])
+    return state
 
 
 @flow(name="full-cycle")
-def full_cycle(topics: list[str] | None = None) -> dict:
+def full_cycle(topics: list[str] | None = None) -> dict[str, Any]:
     load_env()
     _warn_if_not_in_venv()
     topics = topics or ["fintech", "macro", "ml", "statistics", "cs"]
     for topic in topics:
-        topic_run(topic=topic)
+        st = topic_run_impl(topic=topic, limit=20)
+        if st.get("error"):
+            raise RuntimeError(st["error"])
     store = DataStore()
-    manifest = _refresh_manifest(store)
+    manifest = store.regenerate_manifest()
     sync_mode = os.getenv("OUTPUT_SYNC_MODE", "symlink")
     sync_outputs(mode=sync_mode)
     return manifest
 
 
 if __name__ == "__main__":
-    full_cycle()
+    full_research_cycle()

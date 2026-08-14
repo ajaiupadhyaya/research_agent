@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -8,11 +9,16 @@ from typing import Any
 
 import sqlite_utils
 
+from db.manifest import generate_manifest
 from db.schema import read_schema_sql
 
 
 def _utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _output_dir() -> Path:
+    return Path(os.getenv("OUTPUT_DIR", "./outputs"))
 
 
 class DataStore:
@@ -76,9 +82,16 @@ class DataStore:
             "created_at": pub.get("created_at", _utc_now()),
             "run_id": pub.get("run_id"),
         }
-        # New uuid id + unique slug per run; plain insert avoids accidental overwrites.
         self.db["publications"].insert(payload)
         return publication_id
+
+    def get_publications(self, topic: str | None = None) -> list[dict[str, Any]]:
+        if topic:
+            return list(self.db.query("SELECT * FROM publications WHERE topic = :t ORDER BY created_at DESC", {"t": topic}))
+        return list(self.db.query("SELECT * FROM publications ORDER BY created_at DESC"))
+
+    def start_run(self, topic: str) -> str:
+        return self.insert_agent_run(topic)
 
     def insert_agent_run(self, topic: str) -> str:
         run_id = str(uuid.uuid4())
@@ -86,6 +99,9 @@ class DataStore:
             {"id": run_id, "topic": topic, "status": "running", "started_at": _utc_now()}
         )
         return run_id
+
+    def finish_run(self, run_id: str, status: str, error: str | None = None) -> None:
+        self.finish_agent_run(run_id, status, error)
 
     def finish_agent_run(self, run_id: str, status: str, error: str | None = None) -> None:
         self.db["agent_runs"].update(
@@ -96,3 +112,6 @@ class DataStore:
     def publications_for_manifest(self) -> list[dict[str, Any]]:
         query = "SELECT * FROM publications ORDER BY created_at DESC"
         return list(self.db.query(query))
+
+    def regenerate_manifest(self) -> dict[str, Any]:
+        return generate_manifest(self.publications_for_manifest(), _output_dir() / "manifest.json")

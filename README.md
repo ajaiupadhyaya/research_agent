@@ -1,121 +1,131 @@
 # Research Agent
 
-Local-first autonomous research pipeline that ingests multi-source data, runs a multi-node reasoning graph on Ollama, renders publication PDFs with charts, and serves them through a Next.js portfolio.
+Autonomous, local-first research pipeline for macOS (Apple Silicon). It ingests multi-source data on a schedule, runs a **LangGraph** loop (research → analysis → writer → critic → optional revisions → PDF render) on **Ollama** (`qwen2.5:14b-instruct-q4_K_M` recommended) with optional **Anthropic** for the writer when `ANTHROPIC_API_KEY` is set, stores everything in **SQLite**, writes **WeasyPrint** PDFs and charts under `outputs/`, and serves a **Next.js 14** portfolio that reads `manifest.json` with inline PDF viewing (`react-pdf`).
 
-## Pipeline
+## Repository layout
 
-1. `ingest` fetches data from news, RSS, Reddit, arXiv, market, and macro sources.
-2. `db` stores raw items and tracks processing/publications/runs in SQLite.
-3. `agent` runs a LangGraph loop: research → analysis → writer → critic → revise (up to **two** rewrite passes after the first draft, i.e. up to three writer passes total when the critic requests `needs_revision`).
-4. `render` creates chart images and a publication PDF.
-5. `scheduler` orchestrates ingestion/topic/full-cycle runs, **regenerates `outputs/manifest.json`**, and syncs to the site (`OUTPUT_SYNC_MODE`: `symlink` or `copy`).
-6. `portfolio` reads `manifest.json` and renders topic/publication pages.
-
-## Environment
-
-- Copy [`.env.example`](.env.example) to `.env`. **`scheduler` and `run_once` load `.env` automatically** via `scheduler/env.py` (no need to `export` vars by hand).
-- `OUTPUT_SYNC_MODE` (default `symlink`): after each successful topic run, outputs are linked or copied into `SITE_DIR` (see `.env.example`).
-
-## Local Setup (venv-first)
-
-### 1) Install system prerequisites
-
-- Python 3.11+
-- Node.js **20+** (required for Next.js 14; use `nvm` or similar)
-- Ollama
-- WeasyPrint native deps on macOS:
-  - `brew install cairo pango`
-
-### 2) Pull local model
-
-```bash
-ollama pull qwen2.5:14b-instruct-q4_K_M
+```
+research_agent/
+├── agent/           # LangGraph graph, nodes, prompts
+├── db/              # SQLite schema + DataStore + manifest helper
+├── ingest/          # NewsAPI, RSS, yfinance/FRED, Reddit, arXiv
+├── render/          # Charts, Jinja2 + WeasyPrint PDFs
+├── scheduler/       # Prefect flows + output sync
+├── outputs/         # Generated PDFs (gitignored), charts, manifest.json (tracked seed)
+├── portfolio/       # Next.js App Router site (public/research mirrors outputs)
+├── tests/
+├── pyproject.toml   # uv / hatch
+├── uv.lock
+├── run_once.py      # Single-topic dev run
+└── Makefile
 ```
 
-### 3) Create and activate virtual environment
+## Prerequisites
+
+- **Python 3.11+**
+- **[uv](https://github.com/astral-sh/uv)** (recommended) or pip + venv
+- **Node.js 20+**
+- **Ollama** and a ~9GB-class model, e.g.  
+  `ollama pull qwen2.5:14b-instruct-q4_K_M`
+- **WeasyPrint** system libraries on macOS:  
+  `brew install cairo pango gdk-pixbuf libffi`
+
+## Setup (step by step)
+
+1. **Clone** and enter the repo root.
+
+2. **Install Python dependencies** (creates `.venv` via uv):
+
+   ```bash
+   uv sync
+   ```
+
+3. **Install system libs for WeasyPrint** (see above) so PDF export works.
+
+4. **Install the portfolio**:
+
+   ```bash
+   cd portfolio && npm install && cd ..
+   ```
+
+5. **Configure environment**:
+
+   ```bash
+   cp .env.example .env
+   ```
+
+   Fill in API keys you need. Missing keys only disable that source (ingestion falls back gracefully).
+
+6. **Optional: Prefect UI**
+
+   ```bash
+   uv run prefect server start
+   ```
+
+7. **Sync outputs to the site** (symlink `OUTPUT_DIR` → `SITE_DIR` by default):
+
+   After the first successful run, or manually:
+
+   ```bash
+   uv run python -m scheduler.sync_outputs --mode symlink
+   ```
+
+   On machines where symlinks are awkward, use `--mode copy` or set `OUTPUT_SYNC_MODE=copy`.
+
+## Run the pipeline
+
+- **One topic (development)**:
+
+  ```bash
+  uv run python run_once.py --topic macro
+  ```
+
+  This loads `.env`, ingests data, runs the graph, writes `outputs/<topic>/<slug>.pdf`, updates SQLite, regenerates `outputs/manifest.json`, and syncs to `portfolio/public/research`.
+
+- **All default topics** (via Prefect flow):
+
+  ```bash
+  uv run python scheduler/flows.py
+  ```
+
+  or `make full-cycle`.
+
+- **Portfolio dev server**:
+
+  ```bash
+  cd portfolio && npm run dev
+  ```
+
+- **Production build**:
+
+  ```bash
+  make build-site
+  ```
+
+## Pipeline behavior
+
+1. **Ingest** — `ingest/pipeline.py` runs NewsAPI, RSS, market (yfinance + FRED for macro), Reddit, and arXiv fetchers; deduplicates by URL; inserts into `raw_items`.
+2. **Agent** — Pending rows for the topic feed the **research** node (Ollama, optional Anthropic for research via `USE_API_FOR_RESEARCH`). **Analysis** returns strict JSON (chart specs included). **Writer** prefers Anthropic when configured. **Critic** returns JSON; revisions loop until approval or `revision_count >= 2`, then **render** runs.
+3. **Render** — `ChartRenderer` saves PNGs to `outputs/<topic>/charts/<slug>-figN.png`. **PublicationRenderer** builds HTML (Jinja2 + Markdown) and WeasyPrint PDF at `outputs/<topic>/<slug>.pdf`, inserts a `publications` row, and regenerates `manifest.json`.
+4. **Sync** — Copies or symlinks `outputs` into `portfolio/public/research` for Next.js static serving.
+
+## Next.js config
+
+This project uses `portfolio/next.config.mjs` (webpack aliases for `react-pdf`). Next 14.2 does not load `next.config.ts` in all setups; the `.mjs` file is the supported form here.
+
+## Testing
 
 ```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
+uv run pytest tests/
 ```
 
-### 4) Install backend dependencies
+## Makefile shortcuts
 
-```bash
-pip install --upgrade pip
-pip install -e .[dev]
-```
-
-### 5) Configure environment
-
-```bash
-cp .env.example .env
-```
-
-Fill API keys in `.env`. Missing keys are handled gracefully by skipping those sources.
-
-### 6) Install frontend dependencies
-
-```bash
-cd portfolio
-npm install
-cd ..
-```
-
-Commit `portfolio/package-lock.json` after `npm install` for reproducible CI (recommended).
-
-### 7) Run Prefect server (optional for orchestration UI)
-
-```bash
-prefect server start
-```
-
-### 8) First run (single topic)
-
-```bash
-source .venv/bin/activate
-python run_once.py --topic macro
-```
-
-This ingests, runs the graph, writes a **new** publication folder (unique slug per run), refreshes `outputs/manifest.json`, and syncs to `portfolio/public/research` per `OUTPUT_SYNC_MODE`.
-
-Then start the site:
-
-```bash
-cd portfolio && npm run dev
-```
-
-If `public/research` is empty, ensure sync ran (topic run does it automatically) or run:
-
-```bash
-python -m scheduler.sync_outputs --mode symlink
-```
-
-## Common Commands
-
-| Command | Purpose |
-|--------|---------|
-| `make venv` | Create `.venv` |
-| `make install` | Editable install + dev tools |
-| `make test` | `pytest` |
-| `make lint` | `ruff check` |
-| `make run-once` | Example: `run_once.py --topic macro` |
-| `make full-cycle` | All default topics + manifest + sync |
-| `make flow-dev` | Same as `full-cycle` (see Makefile echo for Prefect UI) |
-| `make sync-outputs` | Symlink/copy outputs to portfolio |
-| `make frontend-dev` | Next dev server |
-| `make frontend-lint` / `make frontend-typecheck` | Frontend checks |
-
-## Output Layout
-
-- `outputs/manifest.json` — publication index consumed by the frontend
-- `outputs/<topic>/<slug>/content.md`
-- `outputs/<topic>/<slug>/metadata.json`
-- `outputs/<topic>/<slug>/charts/*.png`
-- `outputs/<topic>/<slug>/<slug>.pdf`
-
-Each run uses a **unique slug** (date + run id suffix) so prior publications are not overwritten.
-
-## Packaging note
-
-`pyproject.toml` lists wheel packages explicitly (`agent`, `db`, `ingest`, `render`, `scheduler`). Run `python run_once.py` from the repo root; it is not installed as a console script.
+| Target          | Command |
+|----------------|---------|
+| `make install` | `uv sync` + `npm install` in `portfolio/` |
+| `make test`    | `uv run pytest tests/` |
+| `make run-once`| `uv run python run_once.py --topic macro` |
+| `make start-prefect` | `uv run prefect server start` |
+| `make dev-site`| Next dev server |
+| `make build-site` | `next build` |

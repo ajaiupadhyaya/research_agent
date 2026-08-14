@@ -8,9 +8,14 @@ class AgentState(TypedDict, total=False):
     run_id: str
     raw_items: list[dict]
     research_notes: str
-    analysis: str
+    analysis: dict  # structured output: key_findings, data_summary, etc.
     draft: str
-    critique: str
-    revision_count: int  # legacy; routing uses writer_runs
-    writer_runs: int  # increments each writer pass; max 3 total (initial + 2 rewrites)
-    final_markdown: str
+    critique: str  # raw text / JSON string from critic
+    critique_parsed: dict  # optional parsed critique
+    final_article: str
+    revision_count: int
+    revision_notes: str
+    pdf_path: str
+    chart_paths: list[str]
+    publication_meta: dict  # title, subtitle, summary for DB
+    error: str | None
